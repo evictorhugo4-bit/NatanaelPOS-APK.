@@ -202,7 +202,18 @@ class MainActivity : Activity() {
             }
         }
 
-        loadContent()
+        // Si Android había cerrado la pantalla en segundo plano (poca memoria, rotación, etc.),
+        // recuperamos la página donde estaba en vez de arrancar todo de cero.
+        if (savedInstanceState != null && webView.restoreState(savedInstanceState) != null) {
+            showLoading()
+        } else {
+            loadContent()
+        }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        try { webView.saveState(outState) } catch (e: Exception) { /* sin estado que guardar */ }
     }
 
     private fun requestMediaPermissionsIfNeeded() {
