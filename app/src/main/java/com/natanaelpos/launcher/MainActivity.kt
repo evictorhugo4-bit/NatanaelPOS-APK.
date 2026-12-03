@@ -20,6 +20,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.webkit.JavascriptInterface
 import android.webkit.PermissionRequest
+import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
@@ -99,6 +100,11 @@ class MainActivity : Activity() {
     private val siteUrl = "https://evictorhugo4-bit.github.io/Natanael-POS/"
     private val virtualDomain = "appassets.androidplatform.net"
     private val mediaPermissionCode = 100
+    private val fileChooserCode = 101
+
+    // Selector de archivos / cámara para los <input type="file"> de la página (adjuntar tickets, fotos, etc.)
+    private var fileCallback: ValueCallback<Array<Uri>>? = null
+    private var camaraUri: Uri? = null
 
     private lateinit var webView: WebView
     private lateinit var statusText: TextView
@@ -200,6 +206,70 @@ class MainActivity : Activity() {
                     request.grant(request.resources)
                 }
             }
+
+            // Sin esto, tocar "Adjuntar" / "Galería" / "Cámara" en la página no hace nada.
+            override fun onShowFileChooser(
+                view: WebView?,
+                callback: ValueCallback<Array<Uri>>?,
+                params: FileChooserParams?
+            ): Boolean {
+                // si había un selector abierto sin resolver, se cancela para no dejar la página colgada
+                fileCallback?.onReceiveValue(null)
+                fileCallback = callback
+                camaraUri = null
+
+                val aceptaImagen = params?.acceptTypes.orEmpty().let { t ->
+                    t.isEmpty() || t.all { it.isBlank() } || t.any { it.startsWith("image") || it == "*/*" }
+                }
+                val soloCamara = params?.isCaptureEnabled == true
+
+                // Intent de cámara que guarda la foto en la galería (MediaStore, sin FileProvider)
+                var camara: Intent? = null
+                if (aceptaImagen) {
+                    try {
+                        val values = ContentValues()
+                        values.put(MediaStore.Images.Media.DISPLAY_NAME, "ticket_" + System.currentTimeMillis() + ".jpg")
+                        values.put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
+                        val uri = contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+                        if (uri != null) {
+                            camaraUri = uri
+                            camara = Intent(MediaStore.ACTION_IMAGE_CAPTURE).apply {
+                                putExtra(MediaStore.EXTRA_OUTPUT, uri)
+                                addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            }
+                        }
+                    } catch (e: Exception) {
+                        camara = null
+                    }
+                }
+
+                val camaraIntent: Intent? = camara
+                try {
+                    if (soloCamara && camaraIntent != null) {
+                        startActivityForResult(camaraIntent, fileChooserCode)
+                    } else {
+                        val elegir = try {
+                            params?.createIntent() ?: throw IllegalStateException()
+                        } catch (e: Exception) {
+                            Intent(Intent.ACTION_GET_CONTENT).apply {
+                                addCategory(Intent.CATEGORY_OPENABLE)
+                                type = "*/*"
+                            }
+                        }
+                        val chooser = Intent(Intent.ACTION_CHOOSER).apply {
+                            putExtra(Intent.EXTRA_INTENT, elegir)
+                            putExtra(Intent.EXTRA_TITLE, "Elegir archivo")
+                            if (camaraIntent != null) putExtra(Intent.EXTRA_INITIAL_INTENTS, arrayOf<Intent>(camaraIntent))
+                        }
+                        startActivityForResult(chooser, fileChooserCode)
+                    }
+                } catch (e: Exception) {
+                    fileCallback?.onReceiveValue(null)
+                    fileCallback = null
+                    Toast.makeText(this@MainActivity, "No se pudo abrir el selector de archivos", Toast.LENGTH_LONG).show()
+                }
+                return true
+            }
         }
 
         // Si Android había cerrado la pantalla en segundo plano (poca memoria, rotación, etc.),
@@ -209,6 +279,25 @@ class MainActivity : Activity() {
         } else {
             loadContent()
         }
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != fileChooserCode) return
+        val callback = fileCallback ?: return
+        fileCallback = null
+        var resultado: Array<Uri>? = null
+        if (resultCode == RESULT_OK) {
+            resultado = WebChromeClient.FileChooserParams.parseResult(resultCode, data)
+            // si eligió "Cámara", el resultado no trae datos: la foto quedó en la URI que preparamos
+            if (resultado.isNullOrEmpty() && camaraUri != null) resultado = arrayOf(camaraUri!!)
+        } else {
+            // canceló: se borra la entrada vacía que se creó para la foto
+            try { camaraUri?.let { contentResolver.delete(it, null, null) } } catch (e: Exception) { }
+        }
+        camaraUri = null
+        callback.onReceiveValue(resultado)
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
